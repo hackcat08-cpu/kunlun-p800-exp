@@ -1,0 +1,18 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: p800-inference-tcp-proxy
+data:
+  proxy.py: "import asyncio, os\nasync def pump(source, dest):\n    try:\n       \
+    \ while True:\n            data = await source.read(65536)\n            if not\
+    \ data:\n                if dest.can_write_eof(): dest.write_eof()\n         \
+    \       break\n            dest.write(data)\n            await dest.drain()\n\
+    \    except (ConnectionError, OSError):\n        pass\nasync def handle(reader,\
+    \ writer):\n    try:\n        up_reader, up_writer = await asyncio.open_connection(os.environ[\"\
+    BACKEND_HOST\"], int(os.environ[\"BACKEND_PORT\"]))\n        try:\n          \
+    \  await asyncio.gather(pump(reader, up_writer), pump(up_reader, writer))\n  \
+    \      finally:\n            up_writer.close()\n            await up_writer.wait_closed()\n\
+    \    except (ConnectionError, OSError):\n        pass\n    finally:\n        writer.close()\n\
+    \        await writer.wait_closed()\nasync def main():\n    server = await asyncio.start_server(handle,\
+    \ os.environ[\"BIND_HOST\"], int(os.getenv(\"PROXY_PORT\", \"8012\")))\n    async\
+    \ with server:\n        await server.serve_forever()\nasyncio.run(main())\n"

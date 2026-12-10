@@ -1,0 +1,5 @@
+apiVersion: v2
+name: sglang-deepseek-v4
+description: DeepSeek V4 Flash on the P800 XPU runtime
+version: 0.1.0
+type: application

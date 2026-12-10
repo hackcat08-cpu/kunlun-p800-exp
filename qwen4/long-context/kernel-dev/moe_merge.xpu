@@ -1,0 +1,37 @@
+#include "xpu/kernel/cluster.h"
+#include "xpu/kernel/cluster_primitive.h"
+#include "xpu/kernel/cluster_math.h"
+#include "xpu/kernel/xtdk_fp16.h"
+static __device__ inline float bf_to_float(unsigned short x) {
+    union {unsigned u;float f;} bits;
+    bits.u=(unsigned)x<<16;return bits.f;
+}
+static __device__ inline unsigned short round_bf(float x) {
+    union {unsigned u;float f;} bits;
+    bits.f=x;return (unsigned short)((bits.u+0x7fffu+((bits.u>>16)&1u))>>16);
+}
+__global__ void qwen4_merge_moe(const unsigned short* packed,const unsigned short* shared,
+                               const unsigned short* gate,unsigned short* out,int rows) {
+    const int tile=64;
+    const int workers=cluster_num()*core_num();
+    half values[tile];
+    unsigned short delta[tile],merged[tile],g;
+    float sum[tile];
+    for(int job=cluster_id()*core_num()+core_id();job<rows*32;job+=workers) {
+        const int row=job/32, col=(job%32)*tile;
+        GM2LM(gate+row,&g,2);
+        const float scale=bf_to_float(round_bf(1.f/(1.f+exp(-bf_to_float(g)))));
+        GM2LM(shared+row*2048+col,delta,tile*2);
+        for(int j=0;j<tile;++j) sum[j]=0.f;
+        for(int k=0;k<8;++k) {
+            GM2LM(packed+(row*8+k)*2048+col,values,tile*2);
+            for(int j=0;j<tile;++j) sum[j]+=(float)values[j];
+        }
+        for(int j=0;j<tile;++j) {
+            const float routed=bf_to_float(round_bf((float)(half)sum[j]));
+            const float sh=bf_to_float(round_bf(scale*bf_to_float(delta[j])));
+            merged[j]=round_bf(routed+sh);
+        }
+        LM2GM(merged,out+row*2048+col,tile*2);
+    }
+}

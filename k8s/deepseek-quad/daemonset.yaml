@@ -1,0 +1,39 @@
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: tianniu-deepseek-xpu-quad
+  namespace: kube-system
+spec:
+  selector:
+    matchLabels:
+      app: tianniu-deepseek-xpu-quad
+  template:
+    metadata:
+      labels:
+        app: tianniu-deepseek-xpu-quad
+        hami.io/webhook: ignore
+    spec:
+      nodeSelector:
+        kubernetes.io/hostname: p800-node.example
+      automountServiceAccountToken: false
+      containers:
+      - name: plugin
+        image: p800-deepseek-xpu-quad:0.1.0
+        imagePullPolicy: Never
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+        resources:
+          requests:
+            cpu: 10m
+            memory: 16Mi
+          limits:
+            memory: 64Mi
+        volumeMounts:
+        - name: device-plugins
+          mountPath: /var/lib/kubelet/device-plugins
+      volumes:
+      - name: device-plugins
+        hostPath:
+          path: /var/lib/kubelet/device-plugins
+          type: Directory

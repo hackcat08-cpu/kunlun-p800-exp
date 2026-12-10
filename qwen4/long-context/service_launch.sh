@@ -1,0 +1,6 @@
+#!/bin/bash
+set -eu
+base=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+name="$1"
+port="$2"
+exec docker run -d --name "$name" --runtime xpu --network host --shm-size 8g --log-opt max-size=20m --log-opt max-file=3   --device=/dev/xpu4:/dev/xpu0 --device=/dev/xpu5:/dev/xpu1 --device=/dev/xpu6:/dev/xpu2 --device=/dev/xpu7:/dev/xpu3 --device=/dev/xpuctrl:/dev/xpuctrl   -e QSA_HC -e QSA_COMPILED -e QSA_NATIVE_CONV -e QSA_LONG_DEPTH -e QSA_WARM_VERIFY -e QSA_DEVICE_PLE -e QSA_COMMIT_GRAPH -e QSA_PAGES -e PLE_GRAPH -e DRAFT_WINDOW -e QWEN4_PORT="$port" -e QWEN4_WAIT_FOR_PORT="${QWEN4_WAIT_FOR_PORT:-0}"   -e XPU_VISIBLE_DEVICES=0,1,2,3 -e QWEN4_XPU_COUNT=4 -e QWEN4_FAST=mtp -e QWEN4_MTP_DEPTH="${QWEN4_MTP_DEPTH:-5}" -e QWEN4_INT8_TARGET=1 -e QWEN4_INT8_DRAFT=1 -e QWEN4_REFRESH_DRAFT=1 -e QWEN4_FUSED_MOE=1   -e QWEN4_LONG_CONTEXT=1048576 -e QWEN4_LONG_TRIGGER=2048 -e QWEN4_VALIDATE_CAPACITY="${QWEN4_VALIDATE_CAPACITY:-0}" -e XMLIR_FORCE_USE_XPU_GRAPH=1 -e XMLIR_ENABLE_MOCK_TORCH_COMPILE=true -e XPU_USE_DEFAULT_CTX=1 -e PYTHONPATH=/task:/task/deps-wheel -e HF_HUB_OFFLINE=1   -v "$base:/task:ro" -v "$base/long-context:/bench:ro" -v "${MODEL_DIR:-/srv/models/Qwen4-35B-A3B}:/model:ro"   --entrypoint /opt/vllm_kunlun/bin/python "${P800_IMAGE:-p800/vllm-kunlun-ab:2d0d262}" -u /bench/api_candidate.py

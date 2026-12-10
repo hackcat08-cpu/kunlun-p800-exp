@@ -1,0 +1,18 @@
+--- a/sglang/srt/entrypoints/openai/serving_chat.py
++++ b/sglang/srt/entrypoints/openai/serving_chat.py
+@@ -1611,7 +1611,14 @@
+                             self.tokenizer_manager.image_token_id
+                         ),
+                     )
+-                prompt_ids = self.tokenizer_manager.tokenizer.encode(real_input)
++                if media["images"]:
++                    prompt_ids = tokenizer.encode(real_input)
++                else:
++                    from p800_parallel_prompt_encoding import encode_long_prompt
++
++                    prompt_ids = encode_long_prompt(
++                        self.tokenizer_manager.tokenizer, real_input,
++                    )
+             else:
+                 real_input = encoding_dsv32.encode_messages(
+                     messages, thinking_mode=thinking_mode

@@ -1,0 +1,141 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sglang-deepseek-v4
+  labels: &id001
+    app.kubernetes.io/name: sglang-deepseek-v4
+spec:
+  replicas: {{ .Values.replicas }}
+  strategy:
+    type: Recreate
+  progressDeadlineSeconds: 1300
+  selector:
+    matchLabels: *id001
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: sglang-deepseek-v4
+        hami.io/webhook: ignore
+    spec:
+      automountServiceAccountToken: false
+      nodeSelector:
+        kubernetes.io/hostname: p800-node.example
+      terminationGracePeriodSeconds: 30
+      containers:
+      - name: sglang
+        image: dsv4-sglang:0.5.14-p800
+        imagePullPolicy: Never
+        command:
+        - /bin/bash
+        - -c
+        - exec /opt/vllm_kunlun/bin/python -m sglang.launch_server --model-path /workspace/DeepSeek-V4-Flash-W8A8
+          --served-model-name DeepSeek-V4-Flash --tp-size 4 --context-length 131072
+          --max-total-tokens 262144 --chunked-prefill-size 2048 --max-prefill-tokens
+          2048 --kv-cache-dtype bfloat16 --mem-fraction-static 0.9 --max-running-requests
+          2 --cuda-graph-bs 1 2 --disable-radix-cache --attention-backend dsv4 --sampling-backend
+          pytorch --tool-call-parser deepseekv4 --reasoning-parser deepseek-v4 --host
+          0.0.0.0 --port 8000
+        workingDir: /workspace
+        env:
+        - name: SGLANG_OPT_USE_TILELANG_MHC_POST
+          value: '0'
+        - name: SGLANG_OPT_DEEPGEMM_HC_PRENORM
+          value: '0'
+        - name: SGLANG_KUNLUN_DSV4_CPU_TOPK
+          value: '0'
+        - name: CUDA_GRAPH_OPTIMIZE_STREAM
+          value: '1'
+        - name: OMP_NUM_THREADS
+          value: '1'
+        - name: XPU_VISIBLE_DEVICES
+          value: 0,1,2,3
+        - name: SGLANG_IS_FLASHINFER_AVAILABLE
+          value: 'False'
+        - name: SGLANG_KUNLUN_SYNC_DEBUG
+          value: '0'
+        - name: SGLANG_KUNLUN_DSV4_EAGER_ACTUAL_SEQ
+          value: '0'
+        - name: SGLANG_DSV4_FP4_EXPERTS
+          value: '0'
+        - name: CUDA_VISIBLE_DEVICES
+          value: 0,1,2,3
+        - name: SGLANG_OPT_USE_TILELANG_MHC_PRE
+          value: '0'
+        - name: SGLANG_OPT_USE_TOPK_V2
+          value: '0'
+        - name: SGLANG_OPT_USE_TRITON_FUSED_MHC
+          value: '0'
+        - name: XMLIR_ENABLE_FAST_FC
+          value: '1'
+        - name: OPENBLAS_NUM_THREADS
+          value: '1'
+        - name: PYTHONPATH
+          value: /workspace/sglang-0514/python:/workspace/sglang-kunlun
+        - name: SGLANG_FP8_PAGED_MQA_LOGITS_TORCH
+          value: '1'
+        - name: SGLANG_TOPK_TRANSFORM_512_TORCH
+          value: '0'
+        - name: XMLIR_FORCE_USE_XPU_GRAPH
+          value: '1'
+        - name: XPU_USE_DEFAULT_CTX
+          value: '1'
+        - name: XMLIR_CUDNN_ENABLED
+          value: '1'
+        - name: SGLANG_SKIP_SGL_KERNEL_VERSION_CHECK
+          value: '1'
+        - name: SGLANG_USE_CUSTOM_TRITON_KERNEL_CACHE
+          value: '0'
+        - name: PATH
+          value: /opt/vllm_kunlun/bin:/root/.local/bin/:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+        - name: DEBIAN_FRONTEND
+          value: noninteractive
+        - name: TZ
+          value: Asia/Shanghai
+        - name: LANG
+          value: en_US.UTF-8
+        - name: LANGUAGE
+          value: en_US:en
+        - name: TERM
+          value: xterm-256color
+        - name: LD_LIBRARY_PATH
+          value: /opt/vllm_kunlun/lib:/opt/vllm_kunlun/lib64:/lib/x86_64-linux-gnu/:/opt/vllm_kunlun/xcudart/lib/
+        ports:
+        - name: http
+          containerPort: 8000
+        securityContext:
+          seccompProfile:
+            type: Unconfined
+        volumeMounts:
+        - name: workspace
+          mountPath: /workspace
+          readOnly: false
+        - name: shm
+          mountPath: /dev/shm
+        resources:
+          limits:
+            tianniu.local/deepseek-xpu-quad: '1'
+          requests:
+            tianniu.local/deepseek-xpu-quad: '1'
+            cpu: '8'
+            memory: 64Gi
+        startupProbe:
+          httpGet: &id002
+            path: /health
+            port: 8000
+          timeoutSeconds: 4
+          periodSeconds: 5
+          failureThreshold: 228
+        readinessProbe:
+          httpGet: *id002
+          timeoutSeconds: 4
+          periodSeconds: 5
+          failureThreshold: 3
+      volumes:
+      - name: workspace
+        hostPath:
+          path: /srv/p800/dsv4
+          type: Directory
+      - name: shm
+        emptyDir:
+          medium: Memory
+          sizeLimit: 16Gi

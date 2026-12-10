@@ -1,0 +1,90 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sglang-deepseek-gateway
+  labels: &id001
+    app.kubernetes.io/name: sglang-deepseek-gateway
+spec:
+  replicas: {{ .Values.deepseekReplicas }}
+  strategy:
+    type: Recreate
+  progressDeadlineSeconds: 1300
+  selector:
+    matchLabels: *id001
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: sglang-deepseek-gateway
+        hami.io/webhook: ignore
+    spec:
+      automountServiceAccountToken: false
+      nodeSelector:
+        kubernetes.io/hostname: p800-node.example
+      terminationGracePeriodSeconds: 30
+      containers:
+      - name: deepseek-direct
+        image: vllm-kunlun:0.25.1
+        imagePullPolicy: Never
+        command:
+        - /opt/vllm_kunlun/bin/python
+        - -S
+        - /proxy.py
+        volumeMounts:
+        - name: proxy
+          mountPath: /proxy.py
+          subPath: proxy.py
+          readOnly: true
+        env:
+        - name: BIND_HOST
+          value: 127.0.0.1
+        - name: PROXY_PORT
+          value: '8015'
+        - name: BACKEND_HOST
+          value: sglang-deepseek-v4.tianniu-models.svc.cluster.local
+        - name: BACKEND_PORT
+          value: '8000'
+        readinessProbe:
+          httpGet:
+            host: 127.0.0.1
+            port: 8015
+            path: /health
+          timeoutSeconds: 3
+          periodSeconds: 3
+          failureThreshold: 3
+        resources:
+          requests:
+            cpu: 25m
+            memory: 32Mi
+      - name: one-api-bridge
+        image: vllm-kunlun:0.25.1
+        imagePullPolicy: Never
+        command:
+        - /opt/vllm_kunlun/bin/python
+        - -S
+        - /proxy.py
+        volumeMounts:
+        - name: deepseek-bridge
+          mountPath: /proxy.py
+          readOnly: true
+        readinessProbe:
+          httpGet:
+            host: 127.0.0.1
+            port: 8015
+            path: /health
+          timeoutSeconds: 3
+          periodSeconds: 3
+          failureThreshold: 3
+        resources:
+          requests:
+            cpu: 25m
+            memory: 32Mi
+      volumes:
+      - name: proxy
+        configMap:
+          name: p800-inference-tcp-proxy
+      - name: deepseek-bridge
+        hostPath:
+          path: /srv/p800/dsv4/deepseek_bridge_proxy.py
+          type: File
+      hostNetwork: true
+      dnsPolicy: ClusterFirstWithHostNet

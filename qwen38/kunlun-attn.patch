@@ -1,0 +1,31 @@
+--- a/vllm_kunlun/v1/attention/backends/kunlun_attn.py
++++ b/vllm_kunlun/v1/attention/backends/kunlun_attn.py
+@@ -917,7 +917,11 @@
+                     in inspect.signature(kunlun_ops.speculative_attention).parameters
+                 )
+                 setattr(self, "_spec_attn_has_max_window_size", has_max_window_size)
+-            if has_max_window_size:
++            # The torch 2.9 Kunlun operator exposes the max_window_size
++            # argument, but ordinary decode still belongs on paged_attention.
++            # Calling speculative_attention for every decode request makes
++            # CUDA-graph warmup fail on hybrid Qwen3.5 cache layouts.
++            if has_max_window_size and attn_metadata.is_speculative:
+                 # kunlun_ops.speculative_attention is not support max_window_size parameter in torch29
+                 kunlun_ops.speculative_attention(
+                     out=output[:num_decode_tokens],
+@@ -947,6 +951,15 @@
+                     ),
+                 )
+             elif not attn_metadata.is_speculative:
++                if not getattr(self, "_logged_paged_decode_shape", False):
++                    logger.info(
++                        "Kunlun paged decode shape: batch=%d, block_size=%d, "
++                        "max_blocks_per_seq=%d",
++                        decode_meta.block_tables.shape[0],
++                        key_cache.shape[2],
++                        decode_meta.block_tables.shape[1],
++                    )
++                    self._logged_paged_decode_shape = True
+                 kunlun_ops.paged_attention(
+                     x=decode_query,
+                     k_cache=key_cache,

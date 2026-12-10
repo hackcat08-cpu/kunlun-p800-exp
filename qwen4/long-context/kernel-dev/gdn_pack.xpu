@@ -1,0 +1,15 @@
+#include "xpu/kernel/cluster.h"
+#include "xpu/kernel/cluster_primitive.h"
+// One packed TP shard has four 128-wide query/key heads and eight 128-wide value heads.
+__global__ void qwen4_gdn_pack(const unsigned short* raw,unsigned short* q,unsigned short* k,unsigned short* v,int rows) {
+    const int tile=32;
+    unsigned short a[tile],b[tile],c[tile];
+    for(int job=cluster_id()*core_num()+core_id();job<rows*32;job+=cluster_num()*core_num()) {
+        int row=job/32,h=(job%32)/4,col=(job%4)*tile;
+        int dst=(row*8+h)*128+col;
+        GM2LM(raw+row*2048+(h/2)*128+col,a,2*tile);
+        GM2LM(raw+row*2048+512+(h/2)*128+col,b,2*tile);
+        GM2LM(raw+row*2048+1024+h*128+col,c,2*tile);
+        LM2GM(a,q+dst,2*tile);LM2GM(b,k+dst,2*tile);LM2GM(c,v+dst,2*tile);
+    }
+}

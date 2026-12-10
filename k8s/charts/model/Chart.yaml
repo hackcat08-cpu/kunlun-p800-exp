@@ -1,0 +1,6 @@
+apiVersion: v2
+name: vllm-qwen38
+description: Qwen3.8-27B vLLM inference service on P800
+type: application
+version: 0.1.0
+appVersion: 0.15.1.0429

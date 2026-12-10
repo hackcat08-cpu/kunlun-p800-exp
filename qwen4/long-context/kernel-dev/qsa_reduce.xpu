@@ -1,0 +1,145 @@
+#include "xpu/kernel/cluster.h"
+#include "xpu/kernel/cluster_primitive.h"
+
+__global__ void qwen4_qsa_reduce(const float* raw,const long long* slots,float* out,int rows,int groups) {
+    const int tile=128;
+    const int tiles=(groups+tile-1)/tile;
+    const int workers=cluster_num()*core_num();
+    const int worker=cluster_id()*core_num()+core_id();
+    float vals[4][tile],dst[tile];
+    for (int block=worker;block<rows*tiles;block+=workers) {
+        int r=block/tiles;
+        int begin=(block%tiles)*tile;
+        int n=groups-begin<tile?groups-begin:tile;
+        long long slot;
+        GM2LM(slots+r,&slot,sizeof(slot));
+        int completed=(int)((slot+1)/4);
+        for(int h=0;h<4;++h) {
+            GM2LM(raw+(r*4+h)*groups+begin,vals[h],n*sizeof(float));
+        }
+        for(int i=0;i<n;++i) {
+            float sum=0;
+            for(int h=0;h<4;++h) {
+                float score=vals[h][i];
+                sum+=score>0?score:0.f;
+            }
+            dst[i]=begin+i<completed?sum*0.08838834764831845f:-__builtin_inff();
+        }
+        LM2GM(dst,out+r*groups+begin,n*sizeof(float));
+    }
+}
+
+#include "xpu/kernel/cluster_math.h"
+static __device__ inline float as_float(unsigned short x) {
+    union { unsigned u; float f; } bits;
+    bits.u=(unsigned)x<<16;
+    return bits.f;
+}
+static __device__ inline unsigned short as_bf16(float x) {
+    union { unsigned u; float f; } bits;
+    bits.f=x;
+    return (unsigned short)((bits.u+0x7fffu+((bits.u>>16)&1u))>>16);
+}
+__global__ void qwen4_hc_mix(const unsigned short* norm,const unsigned short* gates,unsigned short* out,int rows) {
+    const int tile=64;
+    int worker=cluster_id()*core_num()+core_id();
+    int workers=cluster_num()*core_num();
+    unsigned short a[tile],b[tile],y[tile];
+    float sums[tile];
+    for(int t=worker;t<rows*(2048/tile);t+=workers) {
+        int r=t/(2048/tile),col=(t%(2048/tile))*tile;
+        for(int i=0;i<tile;++i) sums[i]=0;
+        for(int h=0;h<4;++h) {
+            int at=(r*4+h)*2048+col;
+            GM2LM(norm+at,a,tile*2);
+            GM2LM(gates+at,b,tile*2);
+            for(int i=0;i<tile;++i) {
+                float gate=as_float(as_bf16(1.f/(1.f+exp(-as_float(b[i])))));
+                sums[i]+=as_float(as_bf16(as_float(a[i])*gate));
+            }
+        }
+        for(int i=0;i<tile;++i) y[i]=as_bf16(sums[i]*0.25f);
+        LM2GM(y,out+r*2048+col,tile*2);
+    }
+}
+__global__ void qwen4_hc_add(const unsigned short* residual,const unsigned short* delta,
+                             const unsigned short* gain,unsigned short* out,int rows) {
+    const int tile=64;
+    int worker=cluster_id()*core_num()+core_id();
+    int workers=cluster_num()*core_num();
+    unsigned short a[tile],v[tile],y[tile],w;
+    for(int t=worker;t<rows*8192/tile;t+=workers) {
+        int offset=t*tile, stream=offset/2048, row=stream/4, column=offset%2048;
+        GM2LM(residual+offset,a,tile*2);
+        GM2LM(delta+row*2048+column,v,tile*2);
+        GM2LM(gain+stream,&w,2);
+        for(int i=0;i<tile;++i) {
+            float injected=as_float(as_bf16(as_float(v[i])*as_float(w)));
+            y[i]=as_bf16(as_float(a[i])+injected);
+        }
+        LM2GM(y,out+offset,tile*2);
+    }
+}
+__global__ void qwen4_rms(const unsigned short* x,const float* gamma,const unsigned short* gate,unsigned short* y,
+                          int dim,int group,int rows,float eps,int gate_mode) {
+    const int tile=256;
+    unsigned short in[tile],gates[tile],out[tile];
+    float scale[tile];
+    int num_groups=dim/group,worker=cluster_id()*core_num()+core_id(),workers=cluster_num()*core_num();
+    for(int job=worker; job<rows*num_groups; job+=workers) {
+        int start=job*group,wstart=(job%num_groups)*group;
+        float sum=0.f;
+        for(int a=0;a<group;a+=tile) {
+            int n=group-a<tile?group-a:tile;
+            GM2LM(x+start+a,in,n*2);
+            for(int j=0;j<n;++j) { float v=as_float(in[j]); sum+=v*v; }
+        }
+        float inv=1.f/sqrt(sum/(float)group+eps);
+        for(int a=0;a<group;a+=tile) {
+            int n=group-a<tile?group-a:tile;
+            GM2LM(x+start+a,in,n*2); GM2LM(gamma+wstart+a,scale,n*4);
+            if(gate_mode) GM2LM(gate+start+a,gates,n*2);
+            for(int j=0;j<n;++j) {
+                float z=as_float(in[j])*inv;
+                if(gate_mode) {
+                    z=as_float(as_bf16(as_float(as_bf16(z))*scale[j]));
+                    float g=as_float(gates[j]); float sig=1.f/(1.f+exp(-g));
+                    z*=gate_mode==1?sig:g*sig;
+                } else z*=scale[j];
+                out[j]=as_bf16(z);
+            }
+            LM2GM(out,y+start+a,n*2);
+        }
+    }
+}
+__global__ void qwen4_rms_wide(const unsigned short* x,const float* gamma,unsigned short* y,
+                               int dim,int group,int rows,float eps) {
+    const int lanes=32;
+    const int cid=core_id(),lane=cid%lanes,team=cid/lanes,teams=core_num()/lanes;
+    const int groups=rows*(dim/group),n=group/lanes;
+    __shared__ __simd__ float partial[64];
+    __shared__ __simd__ float rsqrt_values[2];
+    unsigned short input[256],output[256]; float weights[256];
+    for(int base=cluster_id()*teams;base<groups;base+=cluster_num()*teams) {
+        int job=base+team;
+        int off=job*group+lane*n;
+        float sum=0;
+        if(job<groups) {
+            GM2LM(x+off,input,n*2); GM2LM(gamma+(job%(dim/group))*group+lane*n,weights,n*4);
+            for(int j=0;j<n;++j) { float a=as_float(input[j]);sum+=a*a; }
+        }
+        partial[cid]=sum;
+        sync_all();
+        if(lane==0) {
+            float all=0; for(int j=0;j<lanes;++j) all+=partial[team*lanes+j];
+            rsqrt_values[team]=1.f/sqrt(all/(float)group+eps);
+        }
+        sync_all();
+        if(job<groups) {
+            float inv=rsqrt_values[team];
+            for(int j=0;j<n;++j) output[j]=as_bf16(as_float(input[j])*inv*weights[j]);
+            LM2GM(output,y+off,n*2);
+        }
+        sync_all();
+    }
+}

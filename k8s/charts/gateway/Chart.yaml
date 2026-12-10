@@ -1,0 +1,5 @@
+apiVersion: v2
+name: p800-inference-gateways
+description: Existing host ports for P800 model services
+version: 0.1.0
+type: application

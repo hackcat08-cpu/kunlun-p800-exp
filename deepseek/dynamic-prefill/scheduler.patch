@@ -1,0 +1,49 @@
+--- a/sglang/srt/managers/scheduler.py
++++ b/sglang/srt/managers/scheduler.py
+@@ -16,6 +16,8 @@
+ import dataclasses
+ import faulthandler
+ import logging
++
++from p800_prefill_budget import DECODE_STEPS, MIN_LONG_INPUT, choose_budget
+ import math
+ import os
+ import signal
+@@ -3768,6 +3770,17 @@
+             )
+         ret = converted
+         self._arm_prefill_decode_interval(ret)
++        if (
++            self.chunked_req is not None
++            and len(self.chunked_req.origin_input_ids) >= MIN_LONG_INPUT
++            and ret is not None
++            and ret.forward_mode.is_extend()
++            and (not running_batch.is_empty() or any(req is not self.chunked_req for req in ret.reqs))
++        ):
++            # Let active short streams make progress before the next long chunk.
++            self._prefill_decode_interval_remaining = max(
++                self._prefill_decode_interval_remaining, DECODE_STEPS
++            )
+ 
+         # Handle ngram embedding
+         ret = self.ngram_embedding_manager.prepare_for_forward(
+@@ -3895,6 +3908,19 @@
+             dynamic_size = self.dynamic_chunk_sizer.predict(history_len)
+             if dynamic_size is not None:
+                 chunked_prefill_size = dynamic_size
++
++        latency_budget = choose_budget(
++            chunked_prefill_size, self.page_size, self.chunked_req,
++            self.waiting_queue, running_batch,
++        )
++        if latency_budget is not None:
++            chunked_prefill_size, budget_prefix, budget_seconds = latency_budget
++            if get_parallel().tp_rank == 0:
++                logger.info(
++                    "P800 prefill budget: prefix=%d chunk_limit=%d target=%.2fs waiting=%d decode=%d",
++                    budget_prefix, chunked_prefill_size, budget_seconds,
++                    len(self.waiting_queue), running_bs,
++                )
+ 
+         # Prefill policy
+         # Get BLOCK_M from the backend for tile-budget admission logic

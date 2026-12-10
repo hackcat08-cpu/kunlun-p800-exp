@@ -1,0 +1,123 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: vllm-qwen38-gateway
+  labels: &id001
+    app.kubernetes.io/name: vllm-qwen38-gateway
+spec:
+  replicas: {{ .Values.qwenReplicas }}
+  strategy:
+    type: Recreate
+  progressDeadlineSeconds: 1300
+  selector:
+    matchLabels: *id001
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: vllm-qwen38-gateway
+        hami.io/webhook: ignore
+    spec:
+      automountServiceAccountToken: false
+      nodeSelector:
+        kubernetes.io/hostname: p800-node.example
+      terminationGracePeriodSeconds: 30
+      containers:
+      - name: qwen-http
+        image: vllm-kunlun:0.25.1
+        imagePullPolicy: Never
+        command: &id002
+        - /opt/vllm_kunlun/bin/python
+        - -S
+        - /proxy.py
+        volumeMounts:
+        - name: proxy
+          mountPath: /proxy.py
+          subPath: proxy.py
+          readOnly: true
+        env:
+        - name: BIND_HOST
+          value: 0.0.0.0
+        - name: PROXY_PORT
+          value: '8012'
+        - name: BACKEND_HOST
+          value: vllm-qwen38.tianniu-models.svc.cluster.local
+        - name: BACKEND_PORT
+          value: '8000'
+        readinessProbe:
+          httpGet:
+            host: 127.0.0.1
+            port: 8012
+            path: /health
+          timeoutSeconds: 3
+          periodSeconds: 3
+          failureThreshold: 3
+        resources:
+          requests:
+            cpu: 25m
+            memory: 32Mi
+      - name: qwen-direct
+        image: vllm-kunlun:0.25.1
+        imagePullPolicy: Never
+        command: *id002
+        volumeMounts:
+        - name: proxy
+          mountPath: /proxy.py
+          subPath: proxy.py
+          readOnly: true
+        env:
+        - name: BIND_HOST
+          value: 127.0.0.1
+        - name: PROXY_PORT
+          value: '18112'
+        - name: BACKEND_HOST
+          value: vllm-qwen38.tianniu-models.svc.cluster.local
+        - name: BACKEND_PORT
+          value: '8000'
+        readinessProbe:
+          httpGet:
+            host: 127.0.0.1
+            port: 18112
+            path: /health
+          timeoutSeconds: 3
+          periodSeconds: 3
+          failureThreshold: 3
+        resources:
+          requests:
+            cpu: 25m
+            memory: 32Mi
+      - name: qwen-test
+        image: vllm-kunlun:0.25.1
+        imagePullPolicy: Never
+        command: *id002
+        volumeMounts:
+        - name: proxy
+          mountPath: /proxy.py
+          subPath: proxy.py
+          readOnly: true
+        env:
+        - name: BIND_HOST
+          value: 0.0.0.0
+        - name: PROXY_PORT
+          value: '18113'
+        - name: BACKEND_HOST
+          value: vllm-qwen38.tianniu-models.svc.cluster.local
+        - name: BACKEND_PORT
+          value: '8000'
+        readinessProbe:
+          httpGet:
+            host: 127.0.0.1
+            port: 18113
+            path: /health
+          timeoutSeconds: 3
+          periodSeconds: 3
+          failureThreshold: 3
+        resources:
+          requests:
+            cpu: 25m
+            memory: 32Mi
+      volumes:
+      - name: proxy
+        configMap:
+          name: p800-inference-tcp-proxy
+      hostNetwork: true
+      dnsPolicy: ClusterFirstWithHostNet

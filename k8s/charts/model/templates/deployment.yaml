@@ -1,0 +1,122 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: vllm-qwen38
+  labels: &id001
+    app.kubernetes.io/name: vllm-qwen38
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  progressDeadlineSeconds: 1200
+  selector:
+    matchLabels: *id001
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: vllm-qwen38
+        hami.io/webhook: ignore
+    spec:
+      automountServiceAccountToken: false
+      containers:
+      - name: qwen
+        image: registry.example.invalid/p800/vllm-kunlun:v0.15.1.0429
+        imagePullPolicy: Never
+        command:
+        - bash
+        - /opt/start_qwen38.sh
+        workingDir: /workspace
+        env:
+        - name: XFT_USE_FAST_SWIGLU
+          value: '1'
+        - name: XMLIR_FORCE_USE_XPU_GRAPH
+          value: '1'
+        - name: TZ
+          value: Asia/Shanghai
+        - name: FUSED_QK_ROPE_OP
+          value: '0'
+        - name: XPU_USE_FAST_SWIGLU
+          value: '1'
+        - name: XMLIR_ENABLE_MOCK_TORCH_COMPILE
+          value: 'true'
+        - name: FAST_RANDOM_SAMPLE
+          value: '1'
+        - name: LANG
+          value: en_US.UTF-8
+        - name: LD_LIBRARY_PATH
+          value: /opt/vllm_kunlun/lib:/opt/vllm_kunlun/lib64:/lib/x86_64-linux-gnu/:/opt/vllm_kunlun/xcudart/lib/
+        - name: XPU_VISIBLE_DEVICES
+          value: 0,1
+        - name: XPU_USE_MOE_SORTED_THRES
+          value: '128'
+        - name: VLLM_USE_V1
+          value: '1'
+        - name: USE_ORI_ROPE
+          value: '1'
+        - name: XPU_USE_DEFAULT_CTX
+          value: '1'
+        - name: XMLIR_CUDNN_ENABLED
+          value: '1'
+        - name: PATH
+          value: /opt/vllm_kunlun/bin:/root/.local/bin/:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+        - name: DEBIAN_FRONTEND
+          value: noninteractive
+        - name: LANGUAGE
+          value: en_US:en
+        - name: TERM
+          value: xterm-256color
+        ports:
+        - name: http
+          containerPort: 8000
+          protocol: TCP
+        volumeMounts:
+        - name: models
+          mountPath: /models
+          readOnly: true
+        - name: launcher
+          mountPath: /opt/start_qwen38.sh
+          readOnly: true
+        - name: chat-template
+          mountPath: /opt/chat_template_qwen38.jinja
+          readOnly: true
+        - name: shm
+          mountPath: /dev/shm
+        resources:
+          limits:
+            tianniu.local/qwen-xpu-pair: '1'
+          requests:
+            tianniu.local/qwen-xpu-pair: '1'
+            cpu: '4'
+            memory: 24Gi
+        startupProbe:
+          httpGet: &id002
+            path: /health
+            port: http
+          timeoutSeconds: 4
+          periodSeconds: 5
+          failureThreshold: 180
+        readinessProbe:
+          httpGet: *id002
+          timeoutSeconds: 4
+          periodSeconds: 5
+          failureThreshold: 3
+      volumes:
+      - name: models
+        hostPath:
+          path: /srv/models
+          type: Directory
+      - name: launcher
+        hostPath:
+          path: /srv/p800/p800-kunlun-torch29/start_qwen38.sh
+          type: File
+      - name: chat-template
+        hostPath:
+          path: /srv/p800/p800-kunlun-torch29/chat_template_qwen38.jinja
+          type: File
+      - name: shm
+        emptyDir:
+          medium: Memory
+          sizeLimit: 32Gi
+      terminationGracePeriodSeconds: 45
+      nodeSelector:
+        kubernetes.io/hostname: p800-node.example
